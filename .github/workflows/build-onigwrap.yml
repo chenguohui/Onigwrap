@@ -270,11 +270,16 @@ jobs:
             -v "$GITHUB_WORKSPACE:/work" -w /work \
             "${{ matrix.image }}" \
             bash ci/verify-loongarch-elf.sh "${{ matrix.abi }}" "${{ matrix.libname }}"
-      - name: Install qemu (ABI2 smoke test)
+      - name: Prepare qemu (ABI2 smoke test)
         if: ${{ matrix.abi != 'lns8' }}
         run: |
-          sudo apt-get update
-          sudo apt-get install -y qemu-user-static
+          set -euo pipefail
+          docker pull tonistiigi/binfmt:latest
+          cid="$(docker create tonistiigi/binfmt:latest)"
+          docker cp "$cid:/usr/bin/qemu-loongarch64" /tmp/qemu-loongarch64-static
+          docker rm "$cid"
+          chmod +x /tmp/qemu-loongarch64-static
+          /tmp/qemu-loongarch64-static --version
       - name: Build smoke test (ABI2)
         if: ${{ matrix.abi != 'lns8' }}
         run: |
@@ -287,7 +292,7 @@ jobs:
         run: |
           docker run --rm --user "$(id -u):$(id -g)" \
             -v "$GITHUB_WORKSPACE:/work" \
-            -v /usr/bin/qemu-loongarch64-static:/usr/bin/qemu-loongarch64-static:ro \
+            -v /tmp/qemu-loongarch64-static:/usr/bin/qemu-loongarch64-static:ro \
             -w /work "${{ matrix.image }}" \
             qemu-loongarch64-static -L /crossrootfs/loongarch64 ./smoke
       - name: Upload artifact
