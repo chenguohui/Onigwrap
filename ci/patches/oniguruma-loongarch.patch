@@ -1,0 +1,36 @@
+From f35091d36191b9427048403a4bf0e72efdf78c24 Mon Sep 17 00:00:00 2001
+From: chenguohui <chenguohui@loongson.cn>
+Date: Mon, 14 Jul 2025 09:03:49 +0800
+Subject: [PATCH] [LA]: Add loongarch64 to config
+
+---
+ config.guess | 3 +++
+ config.sub   | 1 +
+ 2 files changed, 4 insertions(+)
+
+diff --git a/config.guess b/config.guess
+index 9aff91cfd..e41bc12ce 100755
+--- a/config.guess
++++ b/config.guess
+@@ -985,6 +985,9 @@ EOF
+     k1om:Linux:*:*)
+ 	echo "$UNAME_MACHINE"-unknown-linux-"$LIBC"
+ 	exit ;;
++    loongarch64:Linux:*:*)
++	echo "$UNAME_MACHINE"-unknown-linux-"$LIBC"
++	exit ;;
+     m32r*:Linux:*:*)
+ 	echo "$UNAME_MACHINE"-unknown-linux-"$LIBC"
+ 	exit ;;
+diff --git a/config.sub b/config.sub
+index 0753e3084..ea5f3cabe 100755
+--- a/config.sub
++++ b/config.sub
+@@ -1185,6 +1185,7 @@ case $cpu-$vendor in
+ 			| k1om \
+ 			| le32 | le64 \
+ 			| lm32 \
++			| loongarch64 \
+ 			| m32c | m32r | m32rle \
+ 			| m5200 | m68000 | m680[012346]0 | m68360 | m683?2 | m68k \
+ 			| m6811 | m68hc11 | m6812 | m68hc12 | m68hcs12x \
