@@ -11,30 +11,52 @@ on:
         required: true
         type: string
         default: 1.0.11
+      abi:
+        description: 'Which ABI packages to publish'
+        required: false
+        default: both
+        type: choice
+        options:
+          - both
+          - abi1
+          - abi2
+
+concurrency:
+  group: nuget-publish-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   build_and_test:
     name: Build and test
     uses: ./.github/workflows/test.yml
 
+  plan:
+    name: Select ABI matrix
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+    steps:
+      - name: Select ABI matrix
+        id: matrix
+        env:
+          INPUT_ABI: ${{ inputs.abi }}
+        run: |
+          abi1='{"abi":"abi1","artifact":"runtimes-abi1","source":"loongnix","config":"ci/nuget.loongnix.config","package_url":"https://nuget.loongnix.cn/v3/package"}'
+          abi2='{"abi":"abi2","artifact":"runtimes-abi2","source":"lnuget","config":"ci/nuget.lnuget.config","package_url":"https://lnuget.loongnix.cn/v3/package"}'
+          case "${INPUT_ABI:-both}" in
+            abi1) include="[$abi1]" ;;
+            abi2) include="[$abi2]" ;;
+            *) include="[$abi1,$abi2]" ;;
+          esac
+          echo "matrix={\"include\":$include}" >> "$GITHUB_OUTPUT"
+
   publish:
-    needs: build_and_test
+    needs: [build_and_test, plan]
     name: Publish ${{ matrix.abi }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - abi: abi1
-            artifact: runtimes-abi1
-            source: loongnix
-            config: ci/nuget.loongnix.config
-            package_url: https://nuget.loongnix.cn/v3/package
-          - abi: abi2
-            artifact: runtimes-abi2
-            source: lnuget
-            config: ci/nuget.lnuget.config
-            package_url: https://lnuget.loongnix.cn/v3/package
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     steps:
       - name: Checkout source
         uses: actions/checkout@v4
