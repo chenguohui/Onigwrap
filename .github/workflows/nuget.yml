@@ -4,15 +4,37 @@ on:
   push:
     tags:
       - v*
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Publish version'
+        required: true
+        type: string
+        default: 1.0.11
 
 jobs:
   build_and_test:
     name: Build and test
     uses: ./.github/workflows/test.yml
+
   publish:
     needs: build_and_test
-    name: Publish
+    name: Publish ${{ matrix.abi }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - abi: abi1
+            artifact: runtimes-abi1
+            source: loongnix
+            config: ci/nuget.loongnix.config
+            package_url: https://nuget.loongnix.cn/v3/package
+          - abi: abi2
+            artifact: runtimes-abi2
+            source: lnuget
+            config: ci/nuget.lnuget.config
+            package_url: https://lnuget.loongnix.cn/v3/package
     steps:
       - name: Checkout source
         uses: actions/checkout@v4
@@ -20,7 +42,17 @@ jobs:
         id: version
         env:
           TAG: ${{ github.ref_name }}
-        run: echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [[ -n "$INPUT_VERSION" ]]; then
+            VERSION="$INPUT_VERSION"
+          else
+            VERSION="${TAG#v}"
+          fi
+          # The LoongArch release tags carry a -loongarch64 suffix, but the
+          # package itself uses the plain upstream version (e.g. 1.0.12).
+          VERSION="${VERSION%-loongarch64}"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
       - name: Setup .NET
         uses: actions/setup-dotnet@v4
         with:
@@ -28,7 +60,7 @@ jobs:
       - name: Download runtimes
         uses: actions/download-artifact@v4
         with:
-          name: runtimes
+          name: ${{ matrix.artifact }}
           path: runtimes
       - name: Restore project
         run: dotnet restore
@@ -39,9 +71,29 @@ jobs:
       - name: Pack
         run: dotnet pack -c Release -p:Version="${{ steps.version.outputs.version }}" -o . --no-restore --no-build
       - name: Publish
-        run: dotnet nuget push "Onigwrap.${{ steps.version.outputs.version }}.nupkg" -k "${{ secrets.NUGET_API_KEY }}" -s https://api.nuget.org/v3/index.json
+        env:
+          API_KEY: ${{ matrix.abi == 'abi1' && secrets.LOONGSON_API_KEY_NUGET || secrets.LOONGSON_API_KEY_LNUGET }}
+        run: |
+          dotnet nuget push "Onigwrap.${{ steps.version.outputs.version }}.nupkg" \
+            -k "$API_KEY" -s "${{ matrix.source }}" --configfile "${{ matrix.config }}"
+      - name: Verify package on feed
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          ID="onigwrap"
+          VER="${VERSION,,}"
+          for attempt in $(seq 1 10); do
+            if curl -fsI "${{ matrix.package_url }}/${ID}/${VER}/${ID}.${VER}.nupkg" > /dev/null; then
+              echo "Package ${VER} is available on the feed."
+              exit 0
+            fi
+            echo "Package ${VER} not visible yet (attempt ${attempt}/10), retrying..."
+            sleep 3
+          done
+          echo "Package ${VER} was not found on the feed." >&2
+          exit 1
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Onigwrap.${{ steps.version.outputs.version }}
+          name: Onigwrap.${{ steps.version.outputs.version }}-${{ matrix.abi }}
           path: Onigwrap.${{ steps.version.outputs.version }}.nupkg
