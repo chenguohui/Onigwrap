@@ -270,6 +270,26 @@ jobs:
             -v "$GITHUB_WORKSPACE:/work" -w /work \
             "${{ matrix.image }}" \
             bash ci/verify-loongarch-elf.sh "${{ matrix.abi }}" "${{ matrix.libname }}"
+      - name: Install qemu (ABI2 smoke test)
+        if: ${{ matrix.abi != 'lns8' }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-user-static
+      - name: Build smoke test (ABI2)
+        if: ${{ matrix.abi != 'lns8' }}
+        run: |
+          docker run --rm --user "$(id -u):$(id -g)" \
+            -v "$GITHUB_WORKSPACE:/work" -w /work \
+            "${{ matrix.image }}" \
+            bash ci/build-onigwrap-smoke.sh "${{ matrix.target }}" smoke
+      - name: Run smoke test under qemu (ABI2)
+        if: ${{ matrix.abi != 'lns8' }}
+        run: |
+          docker run --rm --user "$(id -u):$(id -g)" \
+            -v "$GITHUB_WORKSPACE:/work" \
+            -v /usr/bin/qemu-loongarch64-static:/usr/bin/qemu-loongarch64-static:ro \
+            -w /work "${{ matrix.image }}" \
+            qemu-loongarch64-static -L /crossrootfs/loongarch64 ./smoke
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
