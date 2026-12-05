@@ -42,7 +42,7 @@ jobs:
       - name: Download runtimes
         uses: actions/download-artifact@v4
         with:
-          name: runtimes
+          name: runtimes-abi1
           path: runtimes
       - name: Test
         run: dotnet test --verbosity normal -c Release -r ${{ matrix.runtime }} -p:SelfContained=false

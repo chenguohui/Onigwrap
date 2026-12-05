@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
 
 env:
-  ONIGURUMA_REF: v6.9.10+loong
+  ONIGURUMA_REF: v6.9.10
 
 jobs:
   build:
@@ -29,11 +29,6 @@ jobs:
             host: aarch64-linux-gnu
             libname: libonigwrap.so
             script: generic
-          - name: Linux loongarch64
-            os: ubuntu-22.04
-            host: loongarch64-linux-gnu
-            libname: libonigwrap.so
-            script: loongarch64
             # Linux musl
           - name: Linux x86_64 musl
             os: ubuntu-22.04
@@ -154,7 +149,7 @@ jobs:
       - name: Checkout oniguruma
         uses: actions/checkout@v4
         with:
-          repository: chenguohui/oniguruma
+          repository: kkos/oniguruma
           ref: ${{ env.ONIGURUMA_REF }}
           path: oniguruma
       - name: Checkout emsdk
@@ -184,11 +179,6 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install gcc-aarch64-linux-gnu
-      - name: Configure loongarch64 packages
-        if: ${{ startsWith(matrix.host, 'loongarch64-linux-') }}
-        run: |
-          curl -LO --fail https://ftp.loongnix.cn/toolchain/gcc/release/loongarch/gcc8/loongson-gnu-toolchain-8.3-x86_64-loongarch64-linux-gnu-rc1.6.tar.xz
-          tar xf loongson-gnu-toolchain-8.3-x86_64-loongarch64-linux-gnu-rc1.6.tar.xz
       - name: Install Android NDK
         if: ${{ contains(matrix.host, '-android') }}
         run: |
@@ -231,8 +221,88 @@ jobs:
         with:
           name: ${{ matrix.host }}.${{ matrix.libname }}
           path: ${{ matrix.libname }}
+  build_loongarch:
+    name: Build LoongArch ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: lns8 (ABI1.0)
+            image: ghcr.io/chenguohui/dotnet-buildtools-prereqs-docker:azurelinux-3.0-llvm-22.1.8-cross-loongarch64-lns8
+            target: loongarch64-linux-gnu
+            abi: lns8
+            libname: libonigwrap.so
+            artifact: loongarch64-linux-gnu-lns8.libonigwrap.so
+          - name: lns23 (ABI2.0)
+            image: ghcr.io/chenguohui/dotnet-buildtools-prereqs-docker:azurelinux-3.0-llvm-20.1.8-cross-loongarch64-lns23
+            target: loongarch64-linux-gnu
+            abi: lns23
+            libname: libonigwrap.so
+            artifact: loongarch64-linux-gnu-lns23.libonigwrap.so
+          - name: musl (ABI2.0)
+            image: ghcr.io/chenguohui/dotnet-buildtools-prereqs-docker:azurelinux-3.0-llvm-20.1.8-cross-loongarch64-musl
+            target: loongarch64-linux-musl
+            abi: musl
+            libname: libonigwrap.so
+            artifact: loongarch64-linux-musl.libonigwrap.so
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+      - name: Checkout oniguruma
+        uses: actions/checkout@v4
+        with:
+          repository: kkos/oniguruma
+          ref: ${{ env.ONIGURUMA_REF }}
+          path: oniguruma
+      - name: Apply oniguruma LoongArch patch
+        run: git -C oniguruma apply "$GITHUB_WORKSPACE/ci/patches/oniguruma-loongarch.patch"
+      - name: Build
+        run: |
+          docker run --rm --user "$(id -u):$(id -g)" \
+            -v "$GITHUB_WORKSPACE:/work" -w /work \
+            "${{ matrix.image }}" \
+            bash ci/build-onigwrap.loongarch64.sh "${{ matrix.target }}" "${{ matrix.libname }}"
+      - name: Verify ELF
+        run: |
+          docker run --rm --user "$(id -u):$(id -g)" \
+            -v "$GITHUB_WORKSPACE:/work" -w /work \
+            "${{ matrix.image }}" \
+            bash ci/verify-loongarch-elf.sh "${{ matrix.abi }}" "${{ matrix.libname }}"
+      - name: Prepare qemu (ABI2 smoke test)
+        if: ${{ matrix.abi != 'lns8' }}
+        run: |
+          set -euo pipefail
+          docker pull tonistiigi/binfmt:latest
+          cid="$(docker create tonistiigi/binfmt:latest)"
+          docker cp "$cid:/usr/bin/qemu-loongarch64" /tmp/qemu-loongarch64-static
+          docker rm "$cid"
+          chmod +x /tmp/qemu-loongarch64-static
+          /tmp/qemu-loongarch64-static --version
+      - name: Build smoke test (ABI2)
+        if: ${{ matrix.abi != 'lns8' }}
+        run: |
+          docker run --rm --user "$(id -u):$(id -g)" \
+            -v "$GITHUB_WORKSPACE:/work" -w /work \
+            "${{ matrix.image }}" \
+            bash ci/build-onigwrap-smoke.sh "${{ matrix.target }}" smoke
+      - name: Run smoke test under qemu (ABI2)
+        if: ${{ matrix.abi != 'lns8' }}
+        run: |
+          docker run --rm --user "$(id -u):$(id -g)" \
+            -v "$GITHUB_WORKSPACE:/work" \
+            -v /tmp/qemu-loongarch64-static:/usr/bin/qemu-loongarch64-static:ro \
+            -w /work "${{ matrix.image }}" \
+            qemu-loongarch64-static -L /crossrootfs/loongarch64 ./smoke
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.libname }}
+
   pack_runtimes:
-    needs: build
+    needs: [build, build_loongarch]
     name: Pack runtimes
     runs-on: ubuntu-latest
     steps:
@@ -241,11 +311,10 @@ jobs:
         with:
           pattern: "*.libonigwrap.*"
           path: artifacts
-      - name: Organize runtimes
+      - name: Organize common runtimes
         run: |
           install -D artifacts/x86_64-linux-gnu.libonigwrap.so/libonigwrap.so -t runtimes/linux-x64/native
           install -D artifacts/aarch64-linux-gnu.libonigwrap.so/libonigwrap.so -t runtimes/linux-arm64/native
-          install -D artifacts/loongarch64-linux-gnu.libonigwrap.so/libonigwrap.so -t runtimes/linux-loongarch64/native
           install -D artifacts/x86_64-linux-musl.libonigwrap.so/libonigwrap.so -t runtimes/linux-musl-x64/native
           install -D artifacts/aarch64-linux-musl.libonigwrap.so/libonigwrap.so -t runtimes/linux-musl-arm64/native
           install -D artifacts/x86_64-linux-android30.libonigwrap.so/libonigwrap.so -t runtimes/linux-bionic-x64/native
@@ -264,8 +333,20 @@ jobs:
           install -D artifacts/emsdk-3.1.12-mt.libonigwrap.a/libonigwrap.a -t runtimes/wasm/3.1.12/mt
           install -D artifacts/emsdk-3.1.34-mt.libonigwrap.a/libonigwrap.a -t runtimes/wasm/3.1.34/mt
           install -D artifacts/emsdk-3.1.56-mt.libonigwrap.a/libonigwrap.a -t runtimes/wasm/3.1.56/mt
-      - name: Upload artifact
+      - name: Split LoongArch ABI runtimes
+        run: |
+          cp -a runtimes runtimes-abi1
+          cp -a runtimes runtimes-abi2
+          install -D artifacts/loongarch64-linux-gnu-lns8.libonigwrap.so/libonigwrap.so -t runtimes-abi1/linux-loongarch64/native
+          install -D artifacts/loongarch64-linux-gnu-lns23.libonigwrap.so/libonigwrap.so -t runtimes-abi2/linux-loongarch64/native
+          install -D artifacts/loongarch64-linux-musl.libonigwrap.so/libonigwrap.so -t runtimes-abi2/linux-musl-loongarch64/native
+      - name: Upload abi1 runtimes
         uses: actions/upload-artifact@v4
         with:
-          name: runtimes
-          path: runtimes
+          name: runtimes-abi1
+          path: runtimes-abi1
+      - name: Upload abi2 runtimes
+        uses: actions/upload-artifact@v4
+        with:
+          name: runtimes-abi2
+          path: runtimes-abi2
