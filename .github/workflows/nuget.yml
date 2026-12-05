@@ -10,19 +10,53 @@ on:
         description: 'Publish version'
         required: true
         type: string
-      release:
-        description: 'publish release'
-        type: boolean
-        default: true
+        default: 1.0.11
+      abi:
+        description: 'Which ABI packages to publish'
+        required: false
+        default: both
+        type: choice
+        options:
+          - both
+          - abi1
+          - abi2
+
+concurrency:
+  group: nuget-publish-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   build_and_test:
     name: Build and test
     uses: ./.github/workflows/test.yml
-  publish:
-    needs: build_and_test
-    name: Publish
+
+  plan:
+    name: Select ABI matrix
     runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+    steps:
+      - name: Select ABI matrix
+        id: matrix
+        env:
+          INPUT_ABI: ${{ inputs.abi }}
+        run: |
+          abi1='{"abi":"abi1","artifact":"runtimes-abi1","source":"loongnix","config":"ci/nuget.loongnix.config","package_url":"https://nuget.loongnix.cn/v3/package"}'
+          abi2='{"abi":"abi2","artifact":"runtimes-abi2","source":"lnuget","config":"ci/nuget.lnuget.config","package_url":"https://lnuget.loongnix.cn/v3/package"}'
+          case "${INPUT_ABI:-both}" in
+            abi1) include="[$abi1]" ;;
+            abi2) include="[$abi2]" ;;
+            *) include="[$abi1,$abi2]" ;;
+          esac
+          echo "matrix={\"include\":$include}" >> "$GITHUB_OUTPUT"
+
+  publish:
+    needs: [build_and_test, plan]
+    name: Publish ${{ matrix.abi }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     steps:
       - name: Checkout source
         uses: actions/checkout@v4
@@ -38,7 +72,7 @@ jobs:
             VERSION="${TAG#v}"
           fi
           # The LoongArch release tags carry a -loongarch64 suffix, but the
-          # package itself uses the plain upstream version (e.g. 1.0.10).
+          # package itself uses the plain upstream version (e.g. 1.0.12).
           VERSION="${VERSION%-loongarch64}"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
       - name: Setup .NET
@@ -48,7 +82,7 @@ jobs:
       - name: Download runtimes
         uses: actions/download-artifact@v4
         with:
-          name: runtimes
+          name: ${{ matrix.artifact }}
           path: runtimes
       - name: Restore project
         run: dotnet restore
@@ -59,7 +93,12 @@ jobs:
       - name: Pack
         run: dotnet pack -c Release -p:Version="${{ steps.version.outputs.version }}" -o . --no-restore --no-build
       - name: Publish
-        run: dotnet nuget push "Onigwrap.${{ steps.version.outputs.version }}.nupkg" -k "${{ secrets.NUGET_API_KEY }}" -s loongnix --configfile ci/nuget.loongnix.config
+        env:
+          API_KEY: ${{ matrix.abi == 'abi1' && secrets.LOONGSON_API_KEY_NUGET || secrets.LOONGSON_API_KEY_LNUGET }}
+        run: |
+          dotnet nuget push "Onigwrap.${{ steps.version.outputs.version }}.nupkg" \
+            -k "$API_KEY" -s "${{ matrix.source }}" --configfile "${{ matrix.config }}" \
+            --skip-duplicate
       - name: Verify package on feed
         env:
           VERSION: ${{ steps.version.outputs.version }}
@@ -67,7 +106,7 @@ jobs:
           ID="onigwrap"
           VER="${VERSION,,}"
           for attempt in $(seq 1 10); do
-            if curl -fsI "https://nuget.loongnix.cn/v3/package/${ID}/${VER}/${ID}.${VER}.nupkg" > /dev/null; then
+            if curl -fsI "${{ matrix.package_url }}/${ID}/${VER}/${ID}.${VER}.nupkg" > /dev/null; then
               echo "Package ${VER} is available on the feed."
               exit 0
             fi
@@ -79,5 +118,5 @@ jobs:
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Onigwrap.${{ steps.version.outputs.version }}
+          name: Onigwrap.${{ steps.version.outputs.version }}-${{ matrix.abi }}
           path: Onigwrap.${{ steps.version.outputs.version }}.nupkg
